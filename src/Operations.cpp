@@ -1,4 +1,5 @@
 #include "Operations.h"
+#include "Validation.h"
 
 // Module B: F03 callNext, F04 peopleAhead, F09 postponeCurrent, F10 returnLastServed.
 // The 3:1 counter changes only inside callNext.
@@ -115,5 +116,190 @@ Result returnLastServed(DeskState& d, Visitor& out) {
     back.duration = 0;
     pushFront(queueFor(d, back.type), back);
     out = back;
+    return Result::OK;
+}
+
+// ============================================================================
+// Modules A and C (Pavlo): F01 registerVisitor, F02 showQueues, F05 cancelTicket,
+// F06 findVisitors, F07 recordDuration, F08 getStats.
+// ============================================================================
+
+namespace {
+
+char toLowerAscii(char c) {
+    if (c >= 'A' && c <= 'Z') {
+        return static_cast<char>(c - 'A' + 'a');
+    }
+    return c;
+}
+
+// Whether `part` matches `text` starting at position `pos` (case-insensitive, ASCII). Recursive.
+bool matchesAt(const std::string& text, std::string::size_type pos,
+               const std::string& part, std::string::size_type k) {
+    if (k == part.size()) {
+        return true;
+    }
+    if (pos + k >= text.size()) {
+        return false;
+    }
+    if (toLowerAscii(text[pos + k]) != toLowerAscii(part[k])) {
+        return false;
+    }
+    return matchesAt(text, pos, part, k + 1);
+}
+
+// Whether `text` contains `part`, trying start positions recursively.
+bool containsFrom(const std::string& text, const std::string& part, std::string::size_type pos) {
+    if (part.size() > text.size() || pos > text.size() - part.size()) {
+        return false;
+    }
+    if (matchesAt(text, pos, part, 0)) {
+        return true;
+    }
+    return containsFrom(text, part, pos + 1);
+}
+
+bool containsIgnoreCase(const std::string& text, const std::string& part) {
+    return containsFrom(text, part, 0);
+}
+
+// Recursive search in a waiting queue; returns the number of matches.
+int findInQueue(const QNode* node, const std::string& part, std::ostream& os) {
+    if (node == nullptr) {
+        return 0;
+    }
+    int found = 0;
+    if (containsIgnoreCase(node->data.name, part)) {
+        os << node->data << " - waiting\n";
+        found = 1;
+    }
+    return found + findInQueue(node->next, part, os);
+}
+
+// Recursive search in the served stack; returns the number of matches.
+int findInServed(const SNode* node, const std::string& part, std::ostream& os) {
+    if (node == nullptr) {
+        return 0;
+    }
+    int found = 0;
+    if (containsIgnoreCase(node->data.name, part)) {
+        os << node->data << " - served\n";
+        found = 1;
+    }
+    return found + findInServed(node->next, part, os);
+}
+
+void printQueue(const char* title, const LinkedQueue& q, std::ostream& os) {
+    os << title << " queue";
+    if (isEmpty(q)) {
+        os << ": empty\n";
+        return;
+    }
+    os << " (" << q.size << "):\n";
+    int pos = 1;
+    for (const QNode* node = q.head; node != nullptr; node = node->next) {
+        os << "  " << pos << ". " << node->data << "\n";
+        ++pos;
+    }
+}
+
+}  // namespace
+
+// F01: visitor registration. A ticket number is consumed only after successful validation.
+Result registerVisitor(DeskState& d, const std::string& name, VisitorType type, Visitor& out) {
+    std::string clean = name;
+    const Result check = validateName(clean);
+    if (check != Result::OK) {
+        return check;
+    }
+
+    Visitor v;
+    v.id = d.nextId;
+    v.name = clean;
+    v.type = type;
+    v.hasDuration = false;
+    v.duration = 0;
+
+    pushBack(queueFor(d, type), v);
+    ++d.nextId;
+    out = v;
+    return Result::OK;
+}
+
+// F02: show both queues in waiting order.
+void showQueues(const DeskState& d, std::ostream& os) {
+    if (isEmpty(d.priority) && isEmpty(d.regular)) {
+        os << "Both queues are empty.\n";
+        return;
+    }
+    printQueue("PRIORITY", d.priority, os);
+    printQueue("REGULAR", d.regular, os);
+}
+
+// F05: cancel a ticket waiting in one of the queues. The "3:1" counter is not changed.
+Result cancelTicket(DeskState& d, int id) {
+    if (removeById(d.priority, id) || removeById(d.regular, id)) {
+        return Result::OK;
+    }
+    return Result::NotWaiting;
+}
+
+// F06: recursive case-insensitive search by part of the name.
+// Scope: both queues, the visitor at the window, the served stack. Returns the number of matches.
+int findVisitors(const DeskState& d, const std::string& part, std::ostream& os) {
+    int found = 0;
+    found += findInQueue(d.priority.head, part, os);
+    found += findInQueue(d.regular.head, part, os);
+    if (d.hasCurrent && containsIgnoreCase(d.current.name, part)) {
+        os << d.current << " - at the window\n";
+        ++found;
+    }
+    found += findInServed(d.served.top, part, os);
+    if (found == 0) {
+        os << "No visitors found.\n";
+    }
+    return found;
+}
+
+// F07: record the service duration of the current visitor; they move to the served stack.
+Result recordDuration(DeskState& d, int minutes) {
+    if (!d.hasCurrent) {
+        return Result::NoCurrent;
+    }
+    const Result check = validateDuration(minutes);
+    if (check != Result::OK) {
+        return check;
+    }
+
+    Visitor done = d.current;
+    done.hasDuration = true;
+    done.duration = minutes;
+    push(d.served, done);
+
+    d.current = Visitor();
+    d.hasCurrent = false;
+    return Result::OK;
+}
+
+// F08: statistics. served and waiting are always filled;
+// the average is computed only over served visitors with a recorded duration.
+Result getStats(const DeskState& d, int& served, int& waiting, double& avg) {
+    served = d.served.size;
+    waiting = d.priority.size + d.regular.size;
+
+    int withDuration = 0;
+    long long total = 0;
+    for (const SNode* node = d.served.top; node != nullptr; node = node->next) {
+        if (node->data.hasDuration) {
+            total += node->data.duration;
+            ++withDuration;
+        }
+    }
+
+    if (withDuration == 0) {
+        avg = 0.0;
+        return Result::NoDurationData;
+    }
+    avg = static_cast<double>(total) / withDuration;
     return Result::OK;
 }

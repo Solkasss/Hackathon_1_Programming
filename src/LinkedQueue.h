@@ -1,24 +1,24 @@
 #pragma once
 #include "Visitor.h"
 
-struct QNode {      // Вузол черги, зберігає значення/клієнта, і вказівник на наступного в чергзі.
+struct QNode {      // Queue node: stores a visitor and a pointer to the next node in the queue.
     Visitor data;   
     QNode* next = nullptr;
 };
 
-struct LinkedQueue {         // Черга з вузлів QNode. зберігає перший і останній вузли черги і загальний розмір.
+struct LinkedQueue {         // Singly linked queue of QNode: keeps the first and last nodes and the number of nodes.
     QNode* head = nullptr;
     QNode* tail = nullptr;
     int size = 0;
 
     LinkedQueue() = default;
-    LinkedQueue(const LinkedQueue&) = delete;            // Забороняє копіювання черги, для уникнення витоків пам'яті
-    LinkedQueue& operator=(const LinkedQueue&) = delete; // Забороняє присвоєння однієї черги до іншої (b = a), для уникнення витоків пам'яті
+    LinkedQueue(const LinkedQueue&) = delete;            // Copying is forbidden: a shallow copy would share nodes and lead to double delete
+    LinkedQueue& operator=(const LinkedQueue&) = delete; // Assignment (b = a) is forbidden for the same reason (and would leak b's old nodes)
 };
 
-void pushBack(LinkedQueue& q, const Visitor& v);     // Додати клієнта в кінець
-void pushFront(LinkedQueue& q, const Visitor& v);    // Додати клієнта в початок
-bool popFront(LinkedQueue& q, Visitor& out);         // Прибрати першого в черзі, записати його в Visitor& out, повернути true/false в залежності від результату.
-bool removeById(LinkedQueue& q, int id);             // Видалити клієнта з черги за номером талона, повернути true/false.
-bool isEmpty(const LinkedQueue& q);                  // Перевірити чи черга пуста, повернути true/false
-void clear(LinkedQueue& q);                          // Очистити чергу
+void pushBack(LinkedQueue& q, const Visitor& v);     // Add a visitor to the back
+void pushFront(LinkedQueue& q, const Visitor& v);    // Add a visitor to the front
+bool popFront(LinkedQueue& q, Visitor& out);         // Remove the first visitor and copy it to `out`; false if the queue is empty.
+bool removeById(LinkedQueue& q, int id);             // Remove the visitor with the given ticket number; false if not found.
+bool isEmpty(const LinkedQueue& q);                  // True if the queue is empty
+void clear(LinkedQueue& q);                          // Delete all nodes; the queue can be reused afterwards

@@ -8,13 +8,13 @@ enum class VisitorType {
 };
 
 struct Visitor {
-    int id = 0;                                 // Номер талону
-    std::string name;                           // Ім'я клієнта
-    VisitorType type = VisitorType::REGULAR;    // Тип(Звичайний, пільговий)
-    bool hasDuration = false;                   // Прапорець на випадок, якщо час не буде записаний. Такий клієнт не йтиме в статистику часу 
-    int duration = 0;                           // час прийому в хвилинах (1-240)
+    int id = 0;                                 // Ticket number
+    std::string name;                                // Visitor name
+    VisitorType type = VisitorType::REGULAR;    // Type (REGULAR or PRIORITY)
+    bool hasDuration = false;                   // False if no duration was recorded; such a visitor is excluded from the average duration
+    int duration = 0;                           // Service duration in minutes (1-240), valid only if hasDuration
 };
 
-std::string typeToStr(VisitorType v); // Перевести enum з типами клієнта в текстовий вивід
+std::string typeToStr(VisitorType user); // Convert a VisitorType to "REGULAR" / "PRIORITY"
 
-std::ostream& operator<<(std::ostream& os, const Visitor& v); // Вивід інформації про клієнта через перевантаження оператора
+std::ostream& operator<<(std::ostream& os, const Visitor& user); // Print a visitor as "#<id> <name> (<TYPE>)"

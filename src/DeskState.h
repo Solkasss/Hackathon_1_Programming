@@ -1,7 +1,7 @@
 /*
-/  Програма з основною поведінкою: 2 черги, стек обслужених,
-/  рахунок 3 пільгових - 1 звичайний, клієнт, айді для наступного,
-/  enum з можливими результатами
+/  Core desk state: two waiting queues, the stack of served visitors,
+/  the visitor at the window, the "3 PRIORITY : 1 REGULAR" streak counter
+/  and the next ticket number; plus the enum of possible operation results.
 */
 
 #pragma once
@@ -9,17 +9,19 @@
 #include "LinkedQueue.h"
 #include "Stack.h"
 
-enum class Result { // enum з можливими помилками і повідомленнями. Ми збираємось робити і консоль і GUI, тому просто виводити текст не вийде, тому в файлах кидаємо результат з запропонованих варіантів, а далі середовище інтерпретуватиме як хоче 
+// Result codes of core operations. The core does not print error messages itself:
+// it returns one of these codes and the UI (console now, possibly GUI later) turns it into text.
+enum class Result {
     OK,
-    QueuesEmpty,        // F03: чекати нікого (поточний лишається біля вікна)
-    NoCurrent,          // F07, F09: біля вікна нікого немає
-    NotWaiting,         // F05, F04: талона немає в чергах
-    NameEmpty,          // F01: ім'я порожнє після обрізання пробілів
-    NameTooLong,        // F01: довше за 30 символів
-    NameBadChars,       // F01: заборонені символи або жодної літери
-    DurationOutOfRange, // F07: не в діапазоні 1..240
-    NothingToReturn,    // F10: стек обслужених порожній
-    NoDurationData      // F08: жодної записаної тривалості для середнього
+    QueuesEmpty,        // F03: nobody is waiting (the current visitor stays at the window)
+    NoCurrent,          // F07, F09: nobody is at the window
+    NotWaiting,         // F04, F05 (and X1): the ticket is not in any waiting queue
+    NameEmpty,          // F01: name is empty after trimming spaces
+    NameTooLong,        // F01: longer than 30 characters
+    NameBadChars,       // F01: forbidden characters or no letter at all
+    DurationOutOfRange, // F07: not in the range 1..240
+    NothingToReturn,    // F10: the served stack is empty
+    NoDurationData      // F08 (and X1, X3): no recorded duration to average
 };
 
 struct DeskState {
@@ -36,4 +38,4 @@ struct DeskState {
     int nextId = 1;
 };
 
-void destroyDesk(DeskState& d); // Метод, який очистить черги і стек, а потім видалить стан дошки в кінці програми.
+void destroyDesk(DeskState& d); // Frees every node of both queues and the stack, clears the current visitor and resets the streak counter (nextId is kept). Called at program exit; safe to call twice.
