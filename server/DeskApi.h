@@ -1,19 +1,13 @@
 /*
-/  JSON HTTP API over the core: every handler calls the real core function (F01-F10)
-/  on one in-memory DeskState. Handlers are serialized with a mutex because
-/  cpp-httplib serves requests from a thread pool and the core is not thread-safe.
+/  JSON HTTP API over the core: every handler calls the real core function
+/  (F01-F10, X1-X4) on the DeskState of the caller's session (see Sessions.h).
+/  A SessionLease serializes handlers, because cpp-httplib serves requests from a
+/  thread pool and the core is not thread-safe.
 */
 
 #pragma once
-#include <mutex>
-
-#include "DeskState.h"
+#include "Sessions.h"
 
 namespace httplib { class Server; }
 
-struct DeskApi {
-    DeskState desk;
-    std::mutex lock;
-};
-
-void registerRoutes(httplib::Server& svr, DeskApi& api);
+void registerRoutes(httplib::Server& svr, SessionStore& api);

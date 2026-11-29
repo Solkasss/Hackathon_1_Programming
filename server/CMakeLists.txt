@@ -7,6 +7,7 @@ add_executable(queuedesk_web
     main.cpp
     DeskApi.cpp
     Json.cpp
+    Sessions.cpp
 )
 target_include_directories(queuedesk_web PRIVATE . third_party)
 target_link_libraries(queuedesk_web PRIVATE queuedesk_core Threads::Threads)
