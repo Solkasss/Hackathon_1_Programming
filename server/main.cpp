@@ -1,20 +1,17 @@
 /*
 /  QueueDesk HTTP server (cpp-httplib). Data lives only in memory. The UI is served at "/".
 /
-/  Local development (default): listens on 127.0.0.1, accepts only localhost Host headers,
-/  no password unless QUEUEDESK_PASSWORD is set.
+/  Local development (default): listens on 127.0.0.1, accepts only localhost Host headers.
 /      queuedesk_web [port] [frontend dir]          defaults: 8080, <repo>/frontend
 /
 /  Deployment mode (enabled when PORT is set, e.g. on Render, or QUEUEDESK_MODE=deploy):
-/  listens on 0.0.0.0:$PORT and requires HTTP Basic authentication.
+/  listens on 0.0.0.0:$PORT. The dashboard and API are public (no authentication).
 /      PORT                     port to listen on (set by Render)
-/      QUEUEDESK_PASSWORD       required in deployment mode
-/      QUEUEDESK_USER           login name (default "admin")
 /      QUEUEDESK_ALLOWED_HOSTS  extra allowed Host names, comma-separated (e.g. a custom domain)
 /      RENDER_EXTERNAL_HOSTNAME allowed automatically (set by Render)
 /      QUEUEDESK_HOST           bind address override
 /      QUEUEDESK_FRONTEND_DIR   frontend directory override
-/  GET /healthz answers without authentication and exposes no data.
+/  GET /healthz skips the Host check and exposes no data.
 */
 
 #include <csignal>
@@ -44,7 +41,6 @@ struct Config {
     int port = 8080;
     std::string frontendDir = QUEUEDESK_FRONTEND_DIR;
     std::string allowedHosts;   // ",name1,name2," in lower case
-    std::string expectedAuth;   // full "Basic ..." header value; empty = no authentication
 };
 
 std::string env(const char* key) {
@@ -93,7 +89,7 @@ bool hostAllowed(const Config& cfg, const std::string& host) {
 }
 
 // Writes from a browser must come from this same site: Origin (if sent) must equal
-// scheme://<Host>, and cross-site fetches are rejected. Protects Basic auth against CSRF.
+// scheme://<Host>, and cross-site fetches are rejected (CSRF protection).
 bool sameOrigin(const httplib::Request& req) {
     const std::string site = req.get_header_value("Sec-Fetch-Site");
     if (site == "cross-site" || site == "same-site") return false;
@@ -101,40 +97,6 @@ bool sameOrigin(const httplib::Request& req) {
     const std::string origin = lower(req.get_header_value("Origin"));
     const std::string host = lower(req.get_header_value("Host"));
     return !host.empty() && (origin == "http://" + host || origin == "https://" + host);
-}
-
-// Standard base64 (unsigned arithmetic; httplib's encoder shifts a signed int).
-std::string base64(const std::string& in) {
-    static const char* ABC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    std::string::size_type i = 0;
-    for (; i + 2 < in.size(); i += 3) {
-        const unsigned v = (static_cast<unsigned char>(in[i]) << 16) |
-                           (static_cast<unsigned char>(in[i + 1]) << 8) |
-                           static_cast<unsigned char>(in[i + 2]);
-        out += ABC[(v >> 18) & 63]; out += ABC[(v >> 12) & 63]; out += ABC[(v >> 6) & 63]; out += ABC[v & 63];
-    }
-    if (i < in.size()) {
-        unsigned v = static_cast<unsigned>(static_cast<unsigned char>(in[i])) << 16;
-        if (i + 1 < in.size()) v |= static_cast<unsigned>(static_cast<unsigned char>(in[i + 1])) << 8;
-        out += ABC[(v >> 18) & 63];
-        out += ABC[(v >> 12) & 63];
-        out += i + 1 < in.size() ? ABC[(v >> 6) & 63] : '=';
-        out += '=';
-    }
-    return out;
-}
-
-// Comparison whose time does not depend on where the strings differ.
-bool safeEqual(const std::string& a, const std::string& b) {
-    const std::string::size_type n = a.size() > b.size() ? a.size() : b.size();
-    unsigned diff = a.size() == b.size() ? 0u : 1u;
-    for (std::string::size_type i = 0; i < n; ++i) {
-        const unsigned char x = i < a.size() ? static_cast<unsigned char>(a[i]) : 0;
-        const unsigned char y = i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
-        diff |= static_cast<unsigned>(x ^ y);
-    }
-    return diff == 0;
 }
 
 void jsonError(httplib::Response& res, int status, const char* code, const char* message) {
@@ -172,20 +134,6 @@ bool loadConfig(int argc, char** argv, Config& cfg) {
     addHosts(cfg.allowedHosts, env("RENDER_EXTERNAL_HOSTNAME"));
     addHosts(cfg.allowedHosts, env("QUEUEDESK_ALLOWED_HOSTS"));
 
-    const std::string password = env("QUEUEDESK_PASSWORD");
-    if (cfg.deploy && password.empty()) {
-        std::cerr << "QUEUEDESK_PASSWORD must be set in deployment mode.\n";
-        return false;
-    }
-    if (!password.empty()) {
-        std::string user = env("QUEUEDESK_USER");
-        if (user.empty()) user = "admin";
-        if (user.find(':') != std::string::npos) {
-            std::cerr << "QUEUEDESK_USER must not contain ':'.\n";
-            return false;
-        }
-        cfg.expectedAuth = "Basic " + base64(user + ":" + password);
-    }
     return true;
 }
 
@@ -198,7 +146,7 @@ int main(int argc, char** argv) {
     DeskApi api;
     httplib::Server svr;
 
-    // Request checks, in order: health check, Host (DNS rebinding), password, same-origin
+    // Request checks, in order: health check, Host (DNS rebinding), same-origin
     // writes (CSRF), JSON content type on POST (forces a CORS preflight this server never grants).
     svr.set_pre_routing_handler([&cfg](const httplib::Request& req, httplib::Response& res) {
         using HR = httplib::Server::HandlerResponse;
@@ -206,11 +154,6 @@ int main(int argc, char** argv) {
 
         if (!hostAllowed(cfg, req.get_header_value("Host"))) {
             jsonError(res, 403, "ForbiddenHost", "This host name is not allowed.");
-            return HR::Handled;
-        }
-        if (!cfg.expectedAuth.empty() && !safeEqual(req.get_header_value("Authorization"), cfg.expectedAuth)) {
-            res.set_header("WWW-Authenticate", "Basic realm=\"QueueDesk\", charset=\"UTF-8\"");
-            jsonError(res, 401, "Unauthorized", "Authentication required.");
             return HR::Handled;
         }
         if (req.method != "GET" && req.method != "HEAD" && !sameOrigin(req)) {
@@ -262,8 +205,7 @@ int main(int argc, char** argv) {
         std::cerr << "Warning: no RENDER_EXTERNAL_HOSTNAME or QUEUEDESK_ALLOWED_HOSTS set; any Host header is accepted.\n";
     }
     std::cout << "QueueDesk on http://" << cfg.bindHost << ":" << cfg.port << "/  (API under /api"
-              << (cfg.deploy ? ", deployment mode" : "")
-              << (cfg.expectedAuth.empty() ? ", no password" : ", password required") << ")\n" << std::flush;
+              << (cfg.deploy ? ", deployment mode" : "") << ")\n" << std::flush;
     if (!svr.listen(cfg.bindHost, cfg.port)) {
         std::cerr << "Cannot listen on " << cfg.bindHost << ":" << cfg.port << "\n";
         destroyDesk(api.desk);
