@@ -28,6 +28,11 @@ target_include_directories(queuedesk_core PUBLIC src)
 add_executable(queuedesk src/main.cpp)
 target_link_libraries(queuedesk PRIVATE queuedesk_core)
 
+option(QUEUEDESK_BUILD_WEB "Build the local HTTP API server (server/)" OFF)
+if(QUEUEDESK_BUILD_WEB)
+    add_subdirectory(server)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(visitor_test tests/visitor_test.cpp)
