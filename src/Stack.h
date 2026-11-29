@@ -11,11 +11,11 @@ struct Stack {
     int size = 0;
 
     Stack() = default;
-    Stack(const Stack&) = delete;            // Забороняє копіювання стеку, для уникнення витоків пам'яті
-    Stack& operator=(const Stack&) = delete; // Забороняє присвоєння одного стеку до іншого (b = a), для уникнення витоків пам'яті
+    Stack(const Stack&) = delete;            // Copying is forbidden: a shallow copy would share nodes and lead to double delete
+    Stack& operator=(const Stack&) = delete; // Assignment (b = a) is forbidden for the same reason (and would leak b's old nodes)
 };
 
-void push(Stack& s, const Visitor& v);   // Додати клієнта в початок
-bool pop(Stack& s, Visitor& out);        // Прибрати верхнього клієнта зі стопки, записати в Visitor& out
-bool isEmpty(const Stack& s);            // Перевірити чи стопка порожня, повернути true/false
-void clear(Stack& s);                    // Очистити стопку
+void push(Stack& s, const Visitor& v);   // Push a visitor onto the top
+bool pop(Stack& s, Visitor& out);        // Pop the top visitor into `out`; false if the stack is empty
+bool isEmpty(const Stack& s);            // True if the stack is empty
+void clear(Stack& s);                    // Delete all nodes; the stack can be reused afterwards

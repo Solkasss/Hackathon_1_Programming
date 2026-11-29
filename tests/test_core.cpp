@@ -1,13 +1,13 @@
-// Тести ядра Queue Desk. Збірка і запуск: див. tests/README у повідомленні до PR
-// або команду в кінці цього коментаря.
+// Core tests of Queue Desk. Build and run with CMake + ctest, or manually
+// with the command below.
 //   g++ -std=c++17 -Wall -Wextra -fsanitize=address -Isrc -o tests_run tests/test_core.cpp $(ls src/*.cpp | grep -v main.cpp)
 //   ./tests_run
 //
-// Тести написані за специфікацією QD-SPEC-001 і уточненнями замовника.
-// Рішення, яких специфікація не дає, у тестах НЕ закріплені (позначені ПИТАННЯ):
-//   - пошук порожнього рядка;
-//   - порядок помилок recordDuration, коли немає поточного І тривалість некоректна;
-//   - округлення середнього на межі .x5 (наприклад, 1.25).
+// The tests follow specification QD-SPEC-001 and the client's clarifications.
+// Decisions the specification does not make are NOT pinned by tests (marked QUESTION):
+//   - searching for an empty string;
+//   - error priority in recordDuration when there is no current visitor AND the duration is invalid;
+//   - rounding of the average at the .x5 boundary (e.g. 1.25).
 
 #include <climits>
 #include <cmath>
@@ -19,7 +19,7 @@
 #include "Validation.h"
 
 // ============================================================================
-// Каркас
+// Framework
 // ============================================================================
 
 static int g_passed = 0, g_failed = 0;
@@ -32,14 +32,14 @@ static const char* g_test = "";
 
 #define RUN(fn) do { g_test = #fn; fn(); } while (0)
 
-// Порівняння черги з очікуваним списком id (для порожньої черги isEmpty)
+// Compare a queue with the expected list of ids (use isEmpty for an empty queue)
 #define QUEUE_IS(q, ...) do { \
     const int e_[] = {__VA_ARGS__}; \
     CHECK(queueIs((q), e_, (int)(sizeof(e_) / sizeof(e_[0])))); \
 } while (0)
 
 // ============================================================================
-// Допоміжні функції
+// Helpers
 // ============================================================================
 
 static Visitor mk(int id) {
@@ -59,7 +59,7 @@ static bool queueIs(const LinkedQueue& q, const int* ids, int n) {
     return p == nullptr;
 }
 
-// size збігається з реальною кількістю вузлів, tail вказує на справді останній
+// size equals the real node count, tail points to the actual last node
 static bool queueConsistent(const LinkedQueue& q) {
     int n = 0;
     const QNode* last = nullptr;
@@ -73,13 +73,13 @@ static bool stackConsistent(const Stack& s) {
     return n == s.size;
 }
 
-// Інваріанти, які мають виконуватись після будь-якої операції
+// Invariants that must hold after any operation
 static void invariant(const DeskState& d) {
     CHECK(queueConsistent(d.regular));
     CHECK(queueConsistent(d.priority));
     CHECK(stackConsistent(d.served));
 
-    // усі id унікальні: черги + стек + поточний
+    // all ids are unique: queues + stack + current
     int total = d.regular.size + d.priority.size + d.served.size + (d.hasCurrent ? 1 : 0);
     int* ids = new int[total > 0 ? total : 1];
     int k = 0;
@@ -102,7 +102,7 @@ static Visitor reg(DeskState& d, const char* name, VisitorType t) {
     return v;
 }
 
-// Талони з контрольного сценарію (таблиця 7 специфікації)
+// Tickets from the acceptance scenario (table 7 of the specification)
 static void registerSeven(DeskState& d) {
     reg(d, "Ivan",   VisitorType::REGULAR);   // 1
     reg(d, "Olena",  VisitorType::PRIORITY);  // 2
@@ -163,13 +163,13 @@ static void test_queue_remove_head_middle_tail() {
     LinkedQueue q;
     for (int i = 1; i <= 5; ++i) pushBack(q, mk(i));
 
-    CHECK(removeById(q, 3)); QUEUE_IS(q, 1, 2, 4, 5);   // середина
-    CHECK(removeById(q, 1)); QUEUE_IS(q, 2, 4, 5);      // голова
-    CHECK(removeById(q, 5)); QUEUE_IS(q, 2, 4);         // хвіст
-    CHECK(q.tail && q.tail->data.id == 4);              // tail оновився
+    CHECK(removeById(q, 3)); QUEUE_IS(q, 1, 2, 4, 5);   // middle
+    CHECK(removeById(q, 1)); QUEUE_IS(q, 2, 4, 5);      // head
+    CHECK(removeById(q, 5)); QUEUE_IS(q, 2, 4);         // tail
+    CHECK(q.tail && q.tail->data.id == 4);              // tail updated
     pushBack(q, mk(9));
-    QUEUE_IS(q, 2, 4, 9);                               // pushBack після видалення хвоста
-    CHECK(!removeById(q, 42));                          // неіснуючий номер
+    QUEUE_IS(q, 2, 4, 9);                               // pushBack after removing the tail
+    CHECK(!removeById(q, 42));                          // non-existent number
     QUEUE_IS(q, 2, 4, 9);
     CHECK(queueConsistent(q));
     clear(q);
@@ -185,9 +185,9 @@ static void test_queue_single_element() {
     QUEUE_IS(q, 2);
     Visitor out;
     CHECK(popFront(q, out) && out.id == 2);
-    CHECK(q.head == nullptr && q.tail == nullptr);       // tail скинутий
+    CHECK(q.head == nullptr && q.tail == nullptr);       // tail reset
 
-    pushFront(q, mk(7));                                 // pushFront у порожню виставляє і head, і tail
+    pushFront(q, mk(7));                                 // pushFront into an empty queue sets both head and tail
     pushBack(q, mk(8));
     QUEUE_IS(q, 7, 8);
     clear(q);
@@ -195,15 +195,15 @@ static void test_queue_single_element() {
 
 static void test_queue_clear() {
     LinkedQueue q;
-    clear(q);                                            // clear порожньої
+    clear(q);                                            // clear an empty queue
     CHECK(isEmpty(q) && q.tail == nullptr && q.size == 0);
 
     for (int i = 1; i <= 10; ++i) pushBack(q, mk(i));
     clear(q);
     CHECK(isEmpty(q) && q.head == nullptr && q.tail == nullptr && q.size == 0);
-    clear(q);                                            // повторний clear
+    clear(q);                                            // clear again
 
-    pushBack(q, mk(5));                                  // повторне використання
+    pushBack(q, mk(5));                                  // reuse
     QUEUE_IS(q, 5);
     clear(q);
 }
@@ -243,13 +243,13 @@ static void test_stack_lifo() {
 
 static void test_stack_clear() {
     Stack s;
-    clear(s);                                            // порожній
+    clear(s);                                            // empty
     CHECK(isEmpty(s) && s.size == 0);
     for (int i = 0; i < 10; ++i) push(s, mk(i));
     clear(s);
     CHECK(isEmpty(s) && s.top == nullptr && s.size == 0);
-    clear(s);                                            // повторно
-    push(s, mk(1));                                      // повторне використання
+    clear(s);                                            // again
+    push(s, mk(1));                                      // reuse
     CHECK(s.size == 1 && s.top && s.top->data.id == 1);
     clear(s);
 }
@@ -268,7 +268,7 @@ static void test_stack_many() {
 }
 
 // ============================================================================
-// 3. Visitor: вивід
+// 3. Visitor: output
 // ============================================================================
 
 static void test_visitor_output() {
@@ -283,29 +283,29 @@ static void test_visitor_output() {
     CHECK(typeToStr(VisitorType::PRIORITY) == "PRIORITY");
 
     std::ostringstream out2;
-    out2 << v << "|" << v;                               // ланцюжок працює
+    out2 << v << "|" << v;                               // chaining works
     CHECK(out2.str() == "#3 Petro (PRIORITY)|#3 Petro (PRIORITY)");
 }
 
 // ============================================================================
-// 4. Валідація
+// 4. Validation
 // ============================================================================
 
 static void test_validate_name_ok() {
     CHECK(vn("Ivan Petrenko") == Result::OK);
     CHECK(vn("Anna-Maria") == Result::OK);
     CHECK(vn("O'Connor") == Result::OK);
-    CHECK(vn("A") == Result::OK);                        // мінімум: 1 символ
-    CHECK(vn(std::string(30, 'a').c_str()) == Result::OK);       // рівно 30
-    CHECK(vn("Ivan   Petrenko") == Result::OK);          // кілька пробілів усередині
+    CHECK(vn("A") == Result::OK);                        // minimum: 1 character
+    CHECK(vn(std::string(30, 'a').c_str()) == Result::OK);       // exactly 30
+    CHECK(vn("Ivan   Petrenko") == Result::OK);          // several spaces inside
     CHECK(vn("-Ivan") == Result::OK);
     CHECK(vn("Ivan-") == Result::OK);
 
     std::string s = "  Ivan  ";
     CHECK(validateName(s) == Result::OK);
-    CHECK(s == "Ivan");                                  // обрізання пробілів по краях
+    CHECK(s == "Ivan");                                  // spaces trimmed at both ends
 
-    std::string edge = "  " + std::string(30, 'b') + "  ";     // 30 після обрізання
+    std::string edge = "  " + std::string(30, 'b') + "  ";     // 30 after trimming
     CHECK(validateName(edge) == Result::OK);
     CHECK(edge.size() == 30);
 }
@@ -318,19 +318,19 @@ static void test_validate_name_empty() {
 static void test_validate_name_too_long() {
     CHECK(vn(std::string(31, 'a').c_str()) == Result::NameTooLong);
     std::string s = "  " + std::string(31, 'a') + "  ";
-    CHECK(validateName(s) == Result::NameTooLong);       // 31 після обрізання
+    CHECK(validateName(s) == Result::NameTooLong);       // 31 after trimming
 }
 
 static void test_validate_name_bad_chars() {
     CHECK(vn("Ivan1") == Result::NameBadChars);
     CHECK(vn("R2D2") == Result::NameBadChars);
-    CHECK(vn("Іван") == Result::NameBadChars);           // кирилиця
-    CHECK(vn("\xFF") == Result::NameBadChars);           // байт < 0: isalpha(char) був би UB
+    CHECK(vn("Іван") == Result::NameBadChars);           // Cyrillic
+    CHECK(vn("\xFF") == Result::NameBadChars);           // negative char: isalpha(char) would be UB
     CHECK(vn("Iv\xFF" "n") == Result::NameBadChars);
     CHECK(vn("Iv@n") == Result::NameBadChars);
-    CHECK(vn("Ivan\tPetrenko") == Result::NameBadChars); // табуляція не дозволена
+    CHECK(vn("Ivan\tPetrenko") == Result::NameBadChars); // tab is not allowed
     CHECK(vn("Ivan.") == Result::NameBadChars);
-    // без жодної літери
+    // no letters at all
     CHECK(vn("-") == Result::NameBadChars);
     CHECK(vn("'") == Result::NameBadChars);
     CHECK(vn(" - ") == Result::NameBadChars);
@@ -349,14 +349,14 @@ static void test_validate_duration() {
 }
 
 // ============================================================================
-// 5. F01: реєстрація
+// 5. F01: registration
 // ============================================================================
 
 static void test_register_ids_and_queues() {
     DeskState d;
     Visitor a = reg(d, "Ivan", VisitorType::REGULAR);
     Visitor b = reg(d, "Olena", VisitorType::PRIORITY);
-    Visitor c = reg(d, "Ivan", VisitorType::REGULAR);    // однакові імена дозволені
+    Visitor c = reg(d, "Ivan", VisitorType::REGULAR);    // duplicate names are allowed
     CHECK(a.id == 1 && b.id == 2 && c.id == 3);
     CHECK(a.name == "Ivan" && a.type == VisitorType::REGULAR);
     CHECK(b.type == VisitorType::PRIORITY);
@@ -385,7 +385,7 @@ static void test_register_invalid_does_not_burn_id() {
     CHECK(d.nextId == 1);
 
     Visitor ok = reg(d, "Ivan", VisitorType::REGULAR);
-    CHECK(ok.id == 1);                                   // номер не втрачений
+    CHECK(ok.id == 1);                                   // the number was not burned
     invariant(d);
     destroyDesk(d);
 }
@@ -400,14 +400,14 @@ static void test_register_many() {
 }
 
 // ============================================================================
-// 6. F02: перегляд
+// 6. F02: view
 // ============================================================================
 
 static void test_show_queues() {
     DeskState d;
     std::ostringstream empty;
     showQueues(d, empty);
-    CHECK(!empty.str().empty());                         // порожні черги: зрозуміле повідомлення
+    CHECK(!empty.str().empty());                         // empty queues: a clear message
 
     registerSeven(d);
     std::ostringstream out;
@@ -416,13 +416,13 @@ static void test_show_queues() {
     CHECK(s.find("Ivan") != std::string::npos);
     CHECK(s.find("Olena") != std::string::npos);
     CHECK(s.find("Anna") != std::string::npos);
-    invariant(d);                                        // перегляд нічого не змінює
+    invariant(d);                                        // viewing changes nothing
     CHECK(d.regular.size == 3 && d.priority.size == 4);
     destroyDesk(d);
 }
 
 // ============================================================================
-// 7. F03: виклик
+// 7. F03: call
 // ============================================================================
 
 static void test_call_order_table7() {
@@ -460,7 +460,7 @@ static void test_call_first_call_pushes_nothing() {
     Visitor v = call(d);
     CHECK(v.id == 1);
     CHECK(d.hasCurrent && d.current.id == 1);
-    CHECK(d.served.size == 0);                           // «порожній» попередній у стек не потрапив
+    CHECK(d.served.size == 0);                           // the "empty" previous visitor was not pushed to the stack
     invariant(d);
     destroyDesk(d);
 }
@@ -473,9 +473,9 @@ static void test_call_empty_with_current_keeps_everything() {
 
     Visitor v;
     CHECK(callNext(d, v) == Result::QueuesEmpty);
-    CHECK(d.hasCurrent && d.current.id == 1);            // лишився біля вікна
-    CHECK(d.served.size == 0);                           // і не став обслуженим
-    CHECK(d.priorityStreak == streak);                   // лічильник не змінився
+    CHECK(d.hasCurrent && d.current.id == 1);            // stayed at the window
+    CHECK(d.served.size == 0);                           // and did not become served
+    CHECK(d.priorityStreak == streak);                   // counter unchanged
     invariant(d);
     destroyDesk(d);
 }
@@ -489,10 +489,10 @@ static void test_call_streak_counter() {
     call(d); CHECK(d.priorityStreak == 2);
     call(d); CHECK(d.priorityStreak == 3);
     Visitor v = call(d);
-    CHECK(v.id == 5 && v.type == VisitorType::REGULAR);  // після трьох пільгових іде звичайний
-    CHECK(d.priorityStreak == 0);                        // будь-який REGULAR скидає
+    CHECK(v.id == 5 && v.type == VisitorType::REGULAR);  // after three PRIORITY a REGULAR follows
+    CHECK(d.priorityStreak == 0);                        // any REGULAR resets it
     v = call(d);
-    CHECK(v.id == 4);                                    // тоді знову пільговий
+    CHECK(v.id == 4);                                    // then PRIORITY again
     invariant(d);
     destroyDesk(d);
 }
@@ -505,9 +505,9 @@ static void test_call_priority_empty_resets_counter() {
 
     Visitor v = call(d);
     CHECK(v.id == 1 && d.priorityStreak == 1);
-    v = call(d);                                         // пільгова порожня, але лічильник лише 1
+    v = call(d);                                         // PRIORITY is empty, but the counter is only 1
     CHECK(v.id == 2 && v.type == VisitorType::REGULAR);
-    CHECK(d.priorityStreak == 0);                        // REGULAR скинув лічильник
+    CHECK(d.priorityStreak == 0);                        // REGULAR reset the counter
     invariant(d);
     destroyDesk(d);
 }
@@ -517,13 +517,13 @@ static void test_call_streak_continues_without_regular() {
     for (int i = 0; i < 5; ++i) reg(d, "Pr", VisitorType::PRIORITY);   // 1..5
     for (int i = 0; i < 5; ++i) {
         Visitor v = call(d);
-        CHECK(v.type == VisitorType::PRIORITY);          // звичайних немає, пільгові йдуть далі
+        CHECK(v.type == VisitorType::PRIORITY);          // no REGULAR, PRIORITY continue
     }
     CHECK(d.priorityStreak >= 3);
 
     reg(d, "Rg", VisitorType::REGULAR);                  // 6
     Visitor v = call(d);
-    CHECK(v.id == 6);                                    // щойно з'явився REGULAR, він наступний
+    CHECK(v.id == 6);                                    // as soon as a REGULAR appears, it is next
     CHECK(d.priorityStreak == 0);
     invariant(d);
     destroyDesk(d);
@@ -540,14 +540,14 @@ static void test_call_postponed_counts_as_call() {
     CHECK(v.id == 1 && d.priorityStreak == 1);
     Visitor p;
     CHECK(postponeCurrent(d, p) == Result::OK);
-    CHECK(d.priorityStreak == 1);                        // відкладення лічильник не повертає
+    CHECK(d.priorityStreak == 1);                        // postponing does not roll back the counter
     QUEUE_IS(d.priority, 2, 3, 1);
 
     CHECK(call(d).id == 2);
     CHECK(call(d).id == 3);
     CHECK(d.priorityStreak == 3);
-    CHECK(call(d).id == 4);                              // третій пільговий вже був, час звичайного
-    CHECK(call(d).id == 1);                              // відкладений пільговий знову в черзі
+    CHECK(call(d).id == 4);                              // the third PRIORITY already happened, REGULAR's turn
+    CHECK(call(d).id == 1);                              // the postponed PRIORITY is back in the queue
     invariant(d);
     destroyDesk(d);
 }
@@ -562,7 +562,7 @@ static void test_call_stress() {
         int streakBefore = d.priorityStreak;
         Visitor v;
         if (callNext(d, v) != Result::OK) { rule = false; break; }
-        // якщо вже були 3 пільгових і звичайні чекають, виклик має бути звичайним
+        // if there were already 3 PRIORITY and REGULAR are waiting, the call must be REGULAR
         if (streakBefore >= 3 && regularWaiting && v.type != VisitorType::REGULAR) rule = false;
     }
     CHECK(rule);
@@ -574,7 +574,7 @@ static void test_call_stress() {
 }
 
 // ============================================================================
-// 8. F04: людей попереду
+// 8. F04: people ahead
 // ============================================================================
 
 static int ahead(const DeskState& d, int id, Result* res = nullptr) {
@@ -586,7 +586,7 @@ static int ahead(const DeskState& d, int id, Result* res = nullptr) {
 
 static void test_ahead_table7() {
     DeskState d;
-    registerSeven(d);                                    // порядок викликів 2,4,5,1,6,3,7
+    registerSeven(d);                                    // call order 2,4,5,1,6,3,7
     CHECK(ahead(d, 1) == 3);
     CHECK(ahead(d, 7) == 6);
     CHECK(ahead(d, 2) == 0);
@@ -598,7 +598,7 @@ static void test_ahead_table7() {
 static void test_ahead_after_cancel() {
     DeskState d;
     registerSeven(d);
-    CHECK(cancelTicket(d, 5) == Result::OK);             // порядок: 2,4,6,1,3,7
+    CHECK(cancelTicket(d, 5) == Result::OK);             // order: 2,4,6,1,3,7
     CHECK(ahead(d, 6) == 2);
     CHECK(ahead(d, 1) == 3);
     CHECK(ahead(d, 7) == 5);
@@ -614,16 +614,16 @@ static void test_ahead_not_waiting() {
     ahead(d, 99, &r);  CHECK(r == Result::NotWaiting);
     ahead(d, INT_MAX, &r); CHECK(r == Result::NotWaiting);
 
-    call(d);                                             // талон 2 біля вікна
-    ahead(d, 2, &r);   CHECK(r == Result::NotWaiting);   // поточного в чергах немає
+    call(d);                                             // ticket 2 at the window
+    ahead(d, 2, &r);   CHECK(r == Result::NotWaiting);   // the current visitor is not in the queues
     destroyDesk(d);
 }
 
 static void test_ahead_current_not_counted() {
     DeskState d;
     registerSeven(d);
-    call(d);                                             // 2 біля вікна, лічильник 1
-    // далі: 4, 5, потім 1 (лічильник дійде до 3)
+    call(d);                                             // 2 at the window, counter 1
+    // next: 4, 5, then 1 (counter reaches 3)
     CHECK(ahead(d, 1) == 2);
     destroyDesk(d);
 }
@@ -632,8 +632,8 @@ static void test_ahead_respects_streak() {
     DeskState d;
     for (int i = 0; i < 4; ++i) reg(d, "Pr", VisitorType::PRIORITY);   // 1..4
     reg(d, "Rg", VisitorType::REGULAR);                                // 5
-    call(d); call(d);                                    // лічильник 2, поточний 2
-    // далі: 3 (лічильник 3), потім звичайний 5, потім 4
+    call(d); call(d);                                    // counter 2, current 2
+    // next: 3 (counter 3), then REGULAR 5, then 4
     CHECK(ahead(d, 3) == 0);
     CHECK(ahead(d, 5) == 1);
     CHECK(ahead(d, 4) == 2);
@@ -643,17 +643,17 @@ static void test_ahead_respects_streak() {
 static void test_ahead_simple_cases() {
     DeskState d;
     reg(d, "Solo", VisitorType::REGULAR);
-    CHECK(ahead(d, 1) == 0);                             // єдиний
+    CHECK(ahead(d, 1) == 0);                             // the only one
     destroyDesk(d);
 
     DeskState p;
     for (int i = 0; i < 5; ++i) reg(p, "Pr", VisitorType::PRIORITY);
-    for (int id = 1; id <= 5; ++id) CHECK(ahead(p, id) == id - 1);     // лише пільгові
+    for (int id = 1; id <= 5; ++id) CHECK(ahead(p, id) == id - 1);     // PRIORITY only
     destroyDesk(p);
 
     DeskState r;
     for (int i = 0; i < 5; ++i) reg(r, "Rg", VisitorType::REGULAR);
-    for (int id = 1; id <= 5; ++id) CHECK(ahead(r, id) == id - 1);     // лише звичайні
+    for (int id = 1; id <= 5; ++id) CHECK(ahead(r, id) == id - 1);     // REGULAR only
     destroyDesk(r);
 }
 
@@ -672,30 +672,30 @@ static void test_ahead_after_return() {
     DeskState d;
     registerSeven(d);
     call(d);                                             // 2
-    rec(d, 5);                                           // 2 обслужено
-    CHECK(ahead(d, 4) == 0);                             // 4 тепер перший
+    rec(d, 5);                                           // 2 served
+    CHECK(ahead(d, 4) == 0);                             // 4 is now first
     Visitor out;
-    CHECK(returnLastServed(d, out) == Result::OK);       // 2 знову в голові пільгової
+    CHECK(returnLastServed(d, out) == Result::OK);       // 2 is back at the head of PRIORITY
     CHECK(ahead(d, 2) == 0);
     CHECK(ahead(d, 4) == 1);
     destroyDesk(d);
 }
 
 // ============================================================================
-// 9. F05: скасування
+// 9. F05: cancellation
 // ============================================================================
 
 static void test_cancel_head_middle_tail() {
     DeskState d;
     registerSeven(d);
-    CHECK(cancelTicket(d, 2) == Result::OK); QUEUE_IS(d.priority, 4, 5, 6);   // голова
-    CHECK(cancelTicket(d, 5) == Result::OK); QUEUE_IS(d.priority, 4, 6);      // середина
-    CHECK(cancelTicket(d, 6) == Result::OK); QUEUE_IS(d.priority, 4);         // хвіст
+    CHECK(cancelTicket(d, 2) == Result::OK); QUEUE_IS(d.priority, 4, 5, 6);   // head
+    CHECK(cancelTicket(d, 5) == Result::OK); QUEUE_IS(d.priority, 4, 6);      // middle
+    CHECK(cancelTicket(d, 6) == Result::OK); QUEUE_IS(d.priority, 4);         // tail
     CHECK(cancelTicket(d, 7) == Result::OK); QUEUE_IS(d.regular, 1, 3);
     CHECK(cancelTicket(d, 1) == Result::OK); QUEUE_IS(d.regular, 3);
     CHECK(cancelTicket(d, 3) == Result::OK); CHECK(isEmpty(d.regular));
 
-    Visitor v = reg(d, "Neo", VisitorType::REGULAR);     // черга працює після спорожнення
+    Visitor v = reg(d, "Neo", VisitorType::REGULAR);     // the queue works after becoming empty
     CHECK(v.id == 8);
     QUEUE_IS(d.regular, 8);
     invariant(d);
@@ -706,7 +706,7 @@ static void test_cancel_twice_and_unknown() {
     DeskState d;
     registerSeven(d);
     CHECK(cancelTicket(d, 3) == Result::OK);
-    CHECK(cancelTicket(d, 3) == Result::NotWaiting);     // повторно
+    CHECK(cancelTicket(d, 3) == Result::NotWaiting);     // again
     CHECK(cancelTicket(d, 0) == Result::NotWaiting);
     CHECK(cancelTicket(d, -5) == Result::NotWaiting);
     CHECK(cancelTicket(d, 999) == Result::NotWaiting);
@@ -718,12 +718,12 @@ static void test_cancel_twice_and_unknown() {
 static void test_cancel_current_and_served_rejected() {
     DeskState d;
     registerSeven(d);
-    call(d);                                             // 2 біля вікна
+    call(d);                                             // 2 at the window
     CHECK(cancelTicket(d, 2) == Result::NotWaiting);
-    CHECK(d.hasCurrent && d.current.id == 2);            // стан не змінився
+    CHECK(d.hasCurrent && d.current.id == 2);            // state unchanged
 
-    call(d);                                             // 4 біля вікна, 2 обслужений
-    CHECK(cancelTicket(d, 2) == Result::NotWaiting);     // обслужений
+    call(d);                                             // 4 at the window, 2 served
+    CHECK(cancelTicket(d, 2) == Result::NotWaiting);     // served
     CHECK(d.served.size == 1 && servedTopId(d) == 2);
     invariant(d);
     destroyDesk(d);
@@ -736,16 +736,16 @@ static void test_cancel_does_not_reuse_id_or_touch_streak() {
     reg(d, "C", VisitorType::REGULAR);                   // 3
     call(d);
     int streak = d.priorityStreak;
-    CHECK(cancelTicket(d, 3) == Result::OK);             // скасовано останній виданий
-    CHECK(d.priorityStreak == streak);                   // лічильник не змінився
+    CHECK(cancelTicket(d, 3) == Result::OK);             // cancelled the last issued ticket
+    CHECK(d.priorityStreak == streak);                   // counter unchanged
     Visitor v = reg(d, "D", VisitorType::REGULAR);
-    CHECK(v.id == 4);                                    // номер 3 не використовується повторно
+    CHECK(v.id == 4);                                    // number 3 is not reused
     invariant(d);
     destroyDesk(d);
 }
 
 // ============================================================================
-// 10. F06: пошук
+// 10. F06: search
 // ============================================================================
 
 static void test_find_case_insensitive_partial() {
@@ -755,7 +755,7 @@ static void test_find_case_insensitive_partial() {
     CHECK(findCount(d, "iVaN", &text) == 1);
     CHECK(text.find("Ivan") != std::string::npos);
     CHECK(findCount(d, "an") == 3);                      // Ivan, Oksana, Anna
-    CHECK(findCount(d, "a") == 6);                       // усі, крім Petro
+    CHECK(findCount(d, "a") == 6);                       // everyone except Petro
     CHECK(findCount(d, "ANNA") == 1);
     destroyDesk(d);
 }
@@ -764,22 +764,22 @@ static void test_find_no_match() {
     DeskState d;
     registerSeven(d);
     CHECK(findCount(d, "zzz") == 0);
-    CHECK(findCount(d, "Ivanovych") == 0);               // підрядок довший за ім'я
+    CHECK(findCount(d, "Ivanovych") == 0);               // substring longer than the name
     DeskState empty;
-    CHECK(findCount(empty, "a") == 0);                   // порожня система
+    CHECK(findCount(empty, "a") == 0);                   // empty system
     destroyDesk(empty);
     destroyDesk(d);
-    // ПИТАННЯ: findVisitors(d, "") не тестуємо, поки ТЛ не вирішить (усі збіги чи помилка)
+    // QUESTION: findVisitors(d, "") is not tested until the TL decides (all matches or an error)
 }
 
 static void test_find_all_states() {
     DeskState d;
     registerSeven(d);
-    call(d); rec(d, 5);                                  // 2 Olena обслужена
-    call(d);                                             // 4 Maria біля вікна
-    CHECK(findCount(d, "Olena") == 1);                   // серед обслужених
-    CHECK(findCount(d, "Maria") == 1);                   // поточний
-    CHECK(findCount(d, "Petro") == 1);                   // у черзі
+    call(d); rec(d, 5);                                  // 2 Olena served
+    call(d);                                             // 4 Maria at the window
+    CHECK(findCount(d, "Olena") == 1);                   // among the served
+    CHECK(findCount(d, "Maria") == 1);                   // current
+    CHECK(findCount(d, "Petro") == 1);                   // in a queue
     destroyDesk(d);
 }
 
@@ -788,7 +788,7 @@ static void test_find_duplicates() {
     reg(d, "Ivan", VisitorType::REGULAR);
     reg(d, "Ivan", VisitorType::PRIORITY);
     reg(d, "Ivanna", VisitorType::REGULAR);
-    CHECK(findCount(d, "ivan") == 3);                    // усі збіги, однакові імена дозволені
+    CHECK(findCount(d, "ivan") == 3);                    // all matches, duplicate names are allowed
     destroyDesk(d);
 }
 
@@ -822,16 +822,16 @@ static void test_find_is_readonly() {
 }
 
 // ============================================================================
-// 11. F07: тривалість
+// 11. F07: duration
 // ============================================================================
 
 static void test_record_no_current() {
     DeskState d;
-    CHECK(recordDuration(d, 5) == Result::NoCurrent);    // після запуску
+    CHECK(recordDuration(d, 5) == Result::NoCurrent);    // right after start
     registerSeven(d);
-    CHECK(recordDuration(d, 5) == Result::NoCurrent);    // є черги, але нікого біля вікна
+    CHECK(recordDuration(d, 5) == Result::NoCurrent);    // queues exist, but nobody at the window
     CHECK(d.served.size == 0);
-    // ПИТАННЯ: порядок помилок для recordDuration(d, 0) без поточного не тестуємо
+    // QUESTION: error priority for recordDuration(d, 0) without a current visitor is not tested
     destroyDesk(d);
 }
 
@@ -843,7 +843,7 @@ static void test_record_invalid_keeps_current() {
     CHECK(recordDuration(d, -1) == Result::DurationOutOfRange);
     CHECK(recordDuration(d, 241) == Result::DurationOutOfRange);
     CHECK(recordDuration(d, INT_MAX) == Result::DurationOutOfRange);
-    CHECK(d.hasCurrent && d.current.id == 1);            // поточний лишився біля вікна
+    CHECK(d.hasCurrent && d.current.id == 1);            // the current visitor stayed at the window
     CHECK(d.served.size == 0);
     CHECK(!d.current.hasDuration);
     invariant(d);
@@ -855,12 +855,12 @@ static void test_record_moves_to_served() {
     registerSeven(d);
     call(d);                                             // 2
     CHECK(recordDuration(d, 5) == Result::OK);
-    CHECK(!d.hasCurrent);                                // вікно звільнене
+    CHECK(!d.hasCurrent);                                // window is free
     CHECK(d.served.size == 1);
     CHECK(d.served.top && d.served.top->data.id == 2);
     CHECK(d.served.top->data.hasDuration && d.served.top->data.duration == 5);
 
-    CHECK(recordDuration(d, 7) == Result::NoCurrent);    // повторний запис заборонений
+    CHECK(recordDuration(d, 7) == Result::NoCurrent);    // recording twice is not allowed
     CHECK(d.served.size == 1 && d.served.top->data.duration == 5);
     invariant(d);
     destroyDesk(d);
@@ -879,7 +879,7 @@ static void test_record_bounds() {
 }
 
 // ============================================================================
-// 12. F08: статистика
+// 12. F08: statistics
 // ============================================================================
 
 static void test_stats_empty() {
@@ -887,7 +887,7 @@ static void test_stats_empty() {
     int served = -1, waiting = -1;
     double avg = -1;
     CHECK(getStats(d, served, waiting, avg) == Result::NoDurationData);
-    CHECK(served == 0 && waiting == 0);                  // served/waiting заповнені завжди
+    CHECK(served == 0 && waiting == 0);                  // served/waiting are always filled
     destroyDesk(d);
 }
 
@@ -909,23 +909,23 @@ static void test_stats_average() {
 static void test_stats_current_not_counted() {
     DeskState d;
     registerSeven(d);
-    call(d);                                             // 2 біля вікна
+    call(d);                                             // 2 at the window
     int served = -1, waiting = -1;
     double avg = -1;
     CHECK(getStats(d, served, waiting, avg) == Result::NoDurationData);
-    CHECK(served == 0);                                  // поточний ще не обслужений
-    CHECK(waiting == 6);                                 // і не чекає
+    CHECK(served == 0);                                  // the current visitor is not served yet
+    CHECK(waiting == 6);                                 // and not waiting
     destroyDesk(d);
 }
 
 static void test_stats_closed_without_duration() {
     DeskState d;
     for (int i = 0; i < 3; ++i) reg(d, "Pr", VisitorType::PRIORITY);
-    call(d); call(d); call(d);                           // 1 і 2 закриті без тривалості, 3 біля вікна
+    call(d); call(d); call(d);                           // 1 and 2 closed without duration, 3 at the window
     int served = -1, waiting = -1;
     double avg = -1;
     CHECK(getStats(d, served, waiting, avg) == Result::NoDurationData);
-    CHECK(served == 2);                                  // «Обслужено» рахує й тих, хто без тривалості
+    CHECK(served == 2);                                  // "Served" also counts those without a duration
     CHECK(waiting == 0);
     destroyDesk(d);
 }
@@ -933,20 +933,20 @@ static void test_stats_closed_without_duration() {
 static void test_stats_average_ignores_closed_without_duration() {
     DeskState d;
     for (int i = 0; i < 3; ++i) reg(d, "Pr", VisitorType::PRIORITY);
-    call(d); rec(d, 10);                                 // 1 з тривалістю 10
-    call(d);                                             // 2 біля вікна
-    call(d);                                             // 2 закрито без тривалості, 3 біля вікна
+    call(d); rec(d, 10);                                 // 1 with duration 10
+    call(d);                                             // 2 at the window
+    call(d);                                             // 2 closed without duration, 3 at the window
     int served = -1, waiting = -1;
     double avg = -1;
     CHECK(getStats(d, served, waiting, avg) == Result::OK);
     CHECK(served == 2);
-    CHECK(near(avg, 10.0));                              // середнє лише за записаними
+    CHECK(near(avg, 10.0));                              // average over recorded ones only
     destroyDesk(d);
-    // ПИТАННЯ: округлення середнього на межі .x5 (1,1,1,2 дає 1.25) не тестуємо
+    // QUESTION: rounding of the average at the .x5 boundary (1,1,1,2 gives 1.25) is not tested
 }
 
 // ============================================================================
-// 13. F09: відкладення
+// 13. F09: postponement
 // ============================================================================
 
 static void test_postpone_no_current() {
@@ -955,7 +955,7 @@ static void test_postpone_no_current() {
     CHECK(postponeCurrent(d, out) == Result::NoCurrent);
     registerSeven(d);
     CHECK(postponeCurrent(d, out) == Result::NoCurrent);
-    CHECK(d.regular.size == 3 && d.priority.size == 4);  // нічого не змінилося
+    CHECK(d.regular.size == 3 && d.priority.size == 4);  // nothing changed
     invariant(d);
     destroyDesk(d);
 }
@@ -969,10 +969,10 @@ static void test_postpone_priority_goes_to_end() {
     CHECK(out.id == 2);
     CHECK(!out.hasDuration);
     CHECK(!d.hasCurrent);
-    QUEUE_IS(d.priority, 4, 5, 6, 2);                    // у кінець своєї черги, номер той самий
+    QUEUE_IS(d.priority, 4, 5, 6, 2);                    // to the end of their own queue, same number
     QUEUE_IS(d.regular, 1, 3, 7);
-    CHECK(d.served.size == 0);                           // відкладений не став обслуженим
-    CHECK(d.priorityStreak == 1);                        // лічильник не змінився
+    CHECK(d.served.size == 0);                           // the postponed visitor did not become served
+    CHECK(d.priorityStreak == 1);                        // counter unchanged
     invariant(d);
     destroyDesk(d);
 }
@@ -981,14 +981,14 @@ static void test_postpone_regular_goes_to_regular_end() {
     DeskState d;
     registerSeven(d);
     call(d); call(d); call(d);                           // 2, 4, 5
-    CHECK(call(d).id == 1);                              // звичайний
+    CHECK(call(d).id == 1);                              // REGULAR
     CHECK(d.priorityStreak == 0);
     Visitor out;
     CHECK(postponeCurrent(d, out) == Result::OK);
     CHECK(out.id == 1);
     QUEUE_IS(d.regular, 3, 7, 1);
     QUEUE_IS(d.priority, 6);
-    CHECK(d.priorityStreak == 0);                        // неявка звичайного лічильник не чіпає
+    CHECK(d.priorityStreak == 0);                        // a REGULAR no-show does not touch the counter
     invariant(d);
     destroyDesk(d);
 }
@@ -999,9 +999,9 @@ static void test_postpone_single_visitor() {
     CHECK(call(d).id == 1);
     Visitor out;
     CHECK(postponeCurrent(d, out) == Result::OK);
-    QUEUE_IS(d.priority, 1);                             // знову в черзі, і це єдиний
-    CHECK(call(d).id == 1);                              // викликається знову
-    CHECK(d.priorityStreak == 2);                        // кожен виклик рахується
+    QUEUE_IS(d.priority, 1);                             // back in the queue, and the only one
+    CHECK(call(d).id == 1);                              // called again
+    CHECK(d.priorityStreak == 2);                        // every call counts
     invariant(d);
     destroyDesk(d);
 }
@@ -1012,7 +1012,7 @@ static void test_postpone_twice() {
     call(d);
     Visitor out;
     CHECK(postponeCurrent(d, out) == Result::OK);
-    CHECK(postponeCurrent(d, out) == Result::NoCurrent); // вдруге нікого відкладати
+    CHECK(postponeCurrent(d, out) == Result::NoCurrent); // nobody to postpone the second time
     QUEUE_IS(d.priority, 4, 5, 6, 2);
     invariant(d);
     destroyDesk(d);
@@ -1022,7 +1022,7 @@ static void test_postpone_after_record_rejected() {
     DeskState d;
     registerSeven(d);
     call(d);
-    rec(d, 5);                                           // вже обслужений
+    rec(d, 5);                                           // already served
     Visitor out;
     CHECK(postponeCurrent(d, out) == Result::NoCurrent);
     CHECK(d.served.size == 1);
@@ -1031,7 +1031,7 @@ static void test_postpone_after_record_rejected() {
 }
 
 // ============================================================================
-// 14. F10: повернення
+// 14. F10: return
 // ============================================================================
 
 static void test_return_empty_stack() {
@@ -1046,12 +1046,12 @@ static void test_return_empty_stack() {
 static void test_return_priority_to_head() {
     DeskState d;
     registerSeven(d);
-    call(d); rec(d, 5);                                  // 2 обслужено з тривалістю 5
+    call(d); rec(d, 5);                                  // 2 served with duration 5
     Visitor out;
     CHECK(returnLastServed(d, out) == Result::OK);
     CHECK(out.id == 2);
-    CHECK(!out.hasDuration && out.duration == 0);        // тривалість стерта
-    QUEUE_IS(d.priority, 2, 4, 5, 6);                    // перший у черзі свого типу
+    CHECK(!out.hasDuration && out.duration == 0);        // duration erased
+    QUEUE_IS(d.priority, 2, 4, 5, 6);                    // first in the queue of its type
     CHECK(d.served.size == 0);
     CHECK(d.priority.head && !d.priority.head->data.hasDuration);
     invariant(d);
@@ -1062,8 +1062,8 @@ static void test_return_regular_to_head() {
     DeskState d;
     registerSeven(d);
     call(d); call(d); call(d);                           // 2, 4, 5
-    CHECK(call(d).id == 1);                              // 1 звичайний
-    rec(d, 4);                                           // 1 обслужено
+    CHECK(call(d).id == 1);                              // 1 REGULAR
+    rec(d, 4);                                           // 1 served
     Visitor out;
     CHECK(returnLastServed(d, out) == Result::OK);
     CHECK(out.id == 1 && out.type == VisitorType::REGULAR);
@@ -1094,12 +1094,12 @@ static void test_return_multiple_reverse_order() {
 static void test_return_with_current_present() {
     DeskState d;
     registerSeven(d);
-    call(d); rec(d, 5);                                  // 2 обслужено
-    call(d);                                             // 4 біля вікна
+    call(d); rec(d, 5);                                  // 2 served
+    call(d);                                             // 4 at the window
     Visitor out;
     CHECK(returnLastServed(d, out) == Result::OK);
     CHECK(out.id == 2);
-    CHECK(d.hasCurrent && d.current.id == 4);            // поточного не зачіпає
+    CHECK(d.hasCurrent && d.current.id == 4);            // does not touch the current visitor
     invariant(d);
     destroyDesk(d);
 }
@@ -1127,7 +1127,7 @@ static void test_return_updates_stats() {
     int served = -1, waiting = -1;
     double avg = -1;
     CHECK(getStats(d, served, waiting, avg) == Result::OK);
-    CHECK(served == 2);                                  // «Обслужено» зменшилось на 1
+    CHECK(served == 2);                                  // "Served" decreased by 1
     CHECK(waiting == 5);
     CHECK(near(avg, 7.5));                               // (5 + 10) / 2
     destroyDesk(d);
@@ -1154,12 +1154,12 @@ static void test_return_then_call_again() {
     call(d); rec(d, 5);
     Visitor out;
     CHECK(returnLastServed(d, out) == Result::OK);
-    CHECK(call(d).id == 1);                              // повернений викликається першим
+    CHECK(call(d).id == 1);                              // the returned visitor is called first
     rec(d, 9);
     int served = -1, waiting = -1;
     double avg = -1;
     CHECK(getStats(d, served, waiting, avg) == Result::OK);
-    CHECK(served == 1 && near(avg, 9.0));                // нова тривалість записана заново
+    CHECK(served == 1 && near(avg, 9.0));                // the new duration is recorded afresh
     invariant(d);
     destroyDesk(d);
 }
@@ -1170,17 +1170,17 @@ static void test_return_is_first_called() {
     call(d); rec(d, 5);                                  // 2
     Visitor out;
     CHECK(returnLastServed(d, out) == Result::OK);
-    CHECK(call(d).id == 2);                              // стоїть першим у пільговій черзі
+    CHECK(call(d).id == 2);                              // stands first in the PRIORITY queue
     invariant(d);
     destroyDesk(d);
 }
 
 // ============================================================================
-// 15. Контрольний сценарій таблиці 7 повністю
+// 15. Full acceptance scenario of table 7
 // ============================================================================
 
 static void test_table7_average_rows() {
-    // Викликати 2, 4, 5 із тривалостями 5, 10, 6: середнє 7.0
+    // Call 2, 4, 5 with durations 5, 10, 6: average 7.0
     DeskState d;
     registerSeven(d);
     call(d); rec(d, 5);
@@ -1190,7 +1190,7 @@ static void test_table7_average_rows() {
     double avg = -1;
     CHECK(getStats(d, served, waiting, avg) == Result::OK && near(avg, 7.0));
 
-    // Повернути талон 5: перший у PRIORITY (перед 6), середнє 7.5
+    // Return ticket 5: first in PRIORITY (before 6), average 7.5
     Visitor out;
     CHECK(returnLastServed(d, out) == Result::OK && out.id == 5);
     QUEUE_IS(d.priority, 5, 6);
@@ -1199,7 +1199,7 @@ static void test_table7_average_rows() {
 }
 
 static void test_table7_cancel_row() {
-    // Скасувати талон 5 до викликів: порядок 2, 4, 6, 1, 3, 7
+    // Cancel ticket 5 before any calls: order 2, 4, 6, 1, 3, 7
     DeskState d;
     registerSeven(d);
     CHECK(cancelTicket(d, 5) == Result::OK);
@@ -1209,7 +1209,7 @@ static void test_table7_cancel_row() {
 }
 
 static void test_table7_return_after_all_called() {
-    // Викликати всіх сімох, повернути останнього обслуженого: це талон 3, а 7 лишається біля вікна
+    // Call all seven, return the last served: it is ticket 3, and 7 stays at the window
     DeskState d;
     registerSeven(d);
     for (int i = 0; i < 7; ++i) call(d);
@@ -1223,7 +1223,7 @@ static void test_table7_return_after_all_called() {
 }
 
 // ============================================================================
-// 16. Повний цикл і пам'ять
+// 16. Full cycle and memory
 // ============================================================================
 
 static void test_full_cycle() {
@@ -1251,7 +1251,7 @@ static void test_full_cycle() {
 
 static void test_destroy_empty_and_twice() {
     DeskState empty;
-    destroyDesk(empty);                                  // порожній стан
+    destroyDesk(empty);                                  // empty state
 
     DeskState d;
     registerSeven(d);
@@ -1260,7 +1260,7 @@ static void test_destroy_empty_and_twice() {
     destroyDesk(d);
     CHECK(d.regular.size == 0 && d.priority.size == 0 && d.served.size == 0);
     CHECK(d.regular.head == nullptr && d.priority.head == nullptr && d.served.top == nullptr);
-    destroyDesk(d);                                      // повторно: не має падати (ASan)
+    destroyDesk(d);                                      // again: must not crash (ASan)
 }
 
 static void test_destroy_with_everything() {
@@ -1268,7 +1268,7 @@ static void test_destroy_with_everything() {
     for (int i = 0; i < 200; ++i) reg(d, "Vi", (i % 2) ? VisitorType::REGULAR : VisitorType::PRIORITY);
     for (int i = 0; i < 50; ++i) call(d);
     rec(d, 5);
-    destroyDesk(d);                                      // AddressSanitizer не має показати витоків
+    destroyDesk(d);                                      // AddressSanitizer must report no leaks
 }
 
 // ============================================================================
