@@ -11,6 +11,11 @@
 /      RENDER_EXTERNAL_HOSTNAME allowed automatically (set by Render)
 /      QUEUEDESK_HOST           bind address override
 /      QUEUEDESK_FRONTEND_DIR   frontend directory override
+/
+/  Every browser gets its own anonymous session (cookie "qd_sid") with its own desk:
+/      QUEUEDESK_MAX_SESSIONS        active sessions at once (default 200)
+/      QUEUEDESK_MAX_TICKETS         tickets per session (default 500)
+/      QUEUEDESK_SESSION_TTL_SECONDS idle time before a session is freed (default 3600)
 /  GET /healthz skips the Host check and exposes no data.
 */
 
@@ -41,6 +46,7 @@ struct Config {
     int port = 8080;
     std::string frontendDir = QUEUEDESK_FRONTEND_DIR;
     std::string allowedHosts;   // ",name1,name2," in lower case
+    SessionConfig sessions;
 };
 
 std::string env(const char* key) {
@@ -109,6 +115,19 @@ void jsonError(httplib::Response& res, int status, const char* code, const char*
     res.set_content(body, "application/json; charset=utf-8");
 }
 
+// Optional integer setting in [lo, hi]; false if it is set but invalid.
+bool envInt(const char* key, long lo, long hi, long& out) {
+    const std::string text = env(key);
+    if (text.empty()) return true;
+    int value = 0;
+    if (!parseInt(text, value) || value < lo || value > hi) {
+        std::cerr << key << " must be a whole number from " << lo << " to " << hi << ".\n";
+        return false;
+    }
+    out = value;
+    return true;
+}
+
 // Returns false (after printing why) if the configuration is unusable.
 bool loadConfig(int argc, char** argv, Config& cfg) {
     const std::string envPort = env("PORT");
@@ -134,6 +153,17 @@ bool loadConfig(int argc, char** argv, Config& cfg) {
     addHosts(cfg.allowedHosts, env("RENDER_EXTERNAL_HOSTNAME"));
     addHosts(cfg.allowedHosts, env("QUEUEDESK_ALLOWED_HOSTS"));
 
+    long maxSessions = cfg.sessions.maxSessions;
+    long maxTickets = cfg.sessions.maxTicketsPerSession;
+    if (!envInt("QUEUEDESK_MAX_SESSIONS", 1, 100000, maxSessions) ||
+        !envInt("QUEUEDESK_MAX_TICKETS", 1, 100000, maxTickets) ||
+        !envInt("QUEUEDESK_SESSION_TTL_SECONDS", 1, 86400, cfg.sessions.ttlSeconds)) {
+        return false;
+    }
+    cfg.sessions.maxSessions = static_cast<int>(maxSessions);
+    cfg.sessions.maxTicketsPerSession = static_cast<int>(maxTickets);
+    cfg.sessions.secureCookie = cfg.deploy;   // deployments are served over HTTPS
+
     return true;
 }
 
@@ -143,7 +173,7 @@ int main(int argc, char** argv) {
     Config cfg;
     if (!loadConfig(argc, argv, cfg)) return 1;
 
-    DeskApi api;
+    SessionStore api;
     httplib::Server svr;
 
     // Request checks, in order: health check, Host (DNS rebinding), same-origin
@@ -206,13 +236,14 @@ int main(int argc, char** argv) {
     }
     std::cout << "QueueDesk on http://" << cfg.bindHost << ":" << cfg.port << "/  (API under /api"
               << (cfg.deploy ? ", deployment mode" : "") << ")\n" << std::flush;
+    startSessions(api, cfg.sessions);
     if (!svr.listen(cfg.bindHost, cfg.port)) {
         std::cerr << "Cannot listen on " << cfg.bindHost << ":" << cfg.port << "\n";
-        destroyDesk(api.desk);
+        stopSessions(api);
         return 1;
     }
 
-    destroyDesk(api.desk);   // free all nodes on shutdown
+    stopSessions(api);   // stop the expiry thread and free every session's nodes
     std::cout << "Stopped.\n";
     return 0;
 }

@@ -182,12 +182,14 @@ void appendTypeStats(std::string& out, const DeskState& d, VisitorType type) {  
 
 }  // namespace
 
-void registerRoutes(httplib::Server& svr, DeskApi& api) {
+void registerRoutes(httplib::Server& svr, SessionStore& api) {
     // Full in-memory state: current visitor, both queues, served stack, 3:1 counter, stats.
-    svr.Get("/api/state", [&api](const Request&, Response& res) {
-        std::lock_guard<std::mutex> guard(api.lock);
+    svr.Get("/api/state", [&api](const Request& req, Response& res) {
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
         std::string body = "{\"ok\":true,\"state\":";
-        appendState(body, api.desk);
+        appendState(body, desk);
         body += '}';
         send(res, 200, body);
     });
@@ -209,54 +211,69 @@ void registerRoutes(httplib::Server& svr, DeskApi& api) {
         }
         const VisitorType vt = type->text == "PRIORITY" ? VisitorType::PRIORITY : VisitorType::REGULAR;
 
-        std::lock_guard<std::mutex> guard(api.lock);
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
+        if (desk.nextId > api.cfg.maxTicketsPerSession) {   // bounds the memory one session can use
+            sendError(res, 429, "TicketLimit", "This session reached its ticket limit (" +
+                      std::to_string(api.cfg.maxTicketsPerSession) + "). It resets after 60 idle minutes.");
+            return;
+        }
         Visitor out;
-        const Result r = registerVisitor(api.desk, name->text, vt, out);
+        const Result r = registerVisitor(desk, name->text, vt, out);
         if (r != Result::OK) return sendResult(res, r);
-        sendOk(res, 201, visitorField(out), api.desk);
+        sendOk(res, 201, visitorField(out), desk);
     });
 
     // F02 showQueues: structured queues plus the core's own text output.
-    svr.Get("/api/queues", [&api](const Request&, Response& res) {
-        std::lock_guard<std::mutex> guard(api.lock);
+    svr.Get("/api/queues", [&api](const Request& req, Response& res) {
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
         std::ostringstream os;
-        showQueues(api.desk, os);
+        showQueues(desk, os);
         std::string extra = "\"text\":";
         jsonString(extra, os.str());
         extra += ",\"priority\":";
-        appendQueue(extra, api.desk.priority);
+        appendQueue(extra, desk.priority);
         extra += ",\"regular\":";
-        appendQueue(extra, api.desk.regular);
-        sendOk(res, 200, extra, api.desk);
+        appendQueue(extra, desk.regular);
+        sendOk(res, 200, extra, desk);
     });
 
     // F03 callNext
-    svr.Post("/api/call-next", [&api](const Request&, Response& res) {
-        std::lock_guard<std::mutex> guard(api.lock);
+    svr.Post("/api/call-next", [&api](const Request& req, Response& res) {
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
         Visitor out;
-        const Result r = callNext(api.desk, out);
+        const Result r = callNext(desk, out);
         if (r != Result::OK) return sendResult(res, r);
-        sendOk(res, 200, visitorField(out), api.desk);
+        sendOk(res, 200, visitorField(out), desk);
     });
 
     // F04 peopleAhead
     svr.Get(R"(/api/visitors/([^/]+)/ahead)", [&api](const Request& req, Response& res) {
         int id = 0;
         if (!readId(req, res, id)) return;
-        std::lock_guard<std::mutex> guard(api.lock);
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
         int ahead = 0;
-        const Result r = peopleAhead(api.desk, id, ahead);
+        const Result r = peopleAhead(desk, id, ahead);
         if (r != Result::OK) return sendResult(res, r);
-        sendOk(res, 200, "\"id\":" + std::to_string(id) + ",\"ahead\":" + std::to_string(ahead), api.desk);
+        sendOk(res, 200, "\"id\":" + std::to_string(id) + ",\"ahead\":" + std::to_string(ahead), desk);
     });
 
     // X4 findVisitorById. Splits the core line "#<id> <name> (<TYPE>) - <status>".
     svr.Get(R"(/api/visitors/([^/]+))", [&api](const Request& req, Response& res) {
         int id = 0;
         if (!readId(req, res, id)) return;
-        std::lock_guard<std::mutex> guard(api.lock);
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
         std::ostringstream os;
-        const int found = findVisitorById(api.desk, id, os);
+        const int found = findVisitorById(desk, id, os);
         std::string line = os.str();
         if (!line.empty() && line.back() == '\n') line.pop_back();
         if (found == 0) {
@@ -278,24 +295,26 @@ void registerRoutes(httplib::Server& svr, DeskApi& api) {
         jsonString(extra, line.substr(dash + 3));
         extra += ",\"text\":";
         jsonString(extra, line);
-        sendOk(res, 200, extra, api.desk);
+        sendOk(res, 200, extra, desk);
     });
 
     // X1 estimateWait. NoDurationData is not an error: ahead is known, estimatedMinutes is null.
     svr.Get(R"(/api/visitors/([^/]+)/wait)", [&api](const Request& req, Response& res) {
         int id = 0;
         if (!readId(req, res, id)) return;
-        std::lock_guard<std::mutex> guard(api.lock);
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
         int ahead = 0;
         double minutes = 0.0;
-        const Result r = estimateWait(api.desk, id, ahead, minutes);
+        const Result r = estimateWait(desk, id, ahead, minutes);
         if (r != Result::OK && r != Result::NoDurationData) return sendResult(res, r);
         std::string extra = "\"id\":" + std::to_string(id) + ",\"ahead\":" + std::to_string(ahead);
         extra += ",\"estimatedMinutes\":";
         if (r == Result::OK) jsonNumber(extra, minutes); else extra += "null";
         extra += ",\"code\":";
         jsonString(extra, resultCode(r));
-        sendOk(res, 200, extra, api.desk);
+        sendOk(res, 200, extra, desk);
     });
 
     // X2 forecastCalls. Query: ?limit=1..100 (default 10, as in the console). Read-only simulation.
@@ -305,14 +324,16 @@ void registerRoutes(httplib::Server& svr, DeskApi& api) {
             sendError(res, 400, "BadRequest", "Query parameter \"limit\" must be an integer from 1 to 100.");
             return;
         }
-        std::lock_guard<std::mutex> guard(api.lock);
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
         std::ostringstream os;
-        const int count = forecastCalls(api.desk, limit, os);
+        const int count = forecastCalls(desk, limit, os);
         const std::string text = os.str();   // "2, 4, 5"
 
         std::string extra = "\"limit\":" + std::to_string(limit);
         extra += ",\"count\":" + std::to_string(count);
-        extra += ",\"waiting\":" + std::to_string(api.desk.priority.size + api.desk.regular.size);
+        extra += ",\"waiting\":" + std::to_string(desk.priority.size + desk.regular.size);
         extra += ",\"text\":";
         jsonString(extra, text);
         extra += ",\"upcoming\":[";
@@ -322,7 +343,7 @@ void registerRoutes(httplib::Server& svr, DeskApi& api) {
             std::string::size_type end = text.find(',', start);
             if (end == std::string::npos) end = text.size();
             int id = 0;
-            const Visitor* v = parseInt(text.substr(start, end - start), id) ? findWaiting(api.desk, id) : nullptr;
+            const Visitor* v = parseInt(text.substr(start, end - start), id) ? findWaiting(desk, id) : nullptr;
             if (v == nullptr) {
                 sendError(res, 500, "BadCoreOutput", "Unexpected output from forecastCalls.");
                 return;
@@ -334,28 +355,32 @@ void registerRoutes(httplib::Server& svr, DeskApi& api) {
             start = end + 1;
         }
         extra += ']';
-        sendOk(res, 200, extra, api.desk);
+        sendOk(res, 200, extra, desk);
     });
 
     // X3 getTypeStats for both types.
-    svr.Get("/api/stats/by-type", [&api](const Request&, Response& res) {
-        std::lock_guard<std::mutex> guard(api.lock);
+    svr.Get("/api/stats/by-type", [&api](const Request& req, Response& res) {
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
         std::string extra = "\"byType\":{\"PRIORITY\":";
-        appendTypeStats(extra, api.desk, VisitorType::PRIORITY);
+        appendTypeStats(extra, desk, VisitorType::PRIORITY);
         extra += ",\"REGULAR\":";
-        appendTypeStats(extra, api.desk, VisitorType::REGULAR);
+        appendTypeStats(extra, desk, VisitorType::REGULAR);
         extra += '}';
-        sendOk(res, 200, extra, api.desk);
+        sendOk(res, 200, extra, desk);
     });
 
     // F05 cancelTicket
     svr.Delete(R"(/api/visitors/([^/]+))", [&api](const Request& req, Response& res) {
         int id = 0;
         if (!readId(req, res, id)) return;
-        std::lock_guard<std::mutex> guard(api.lock);
-        const Result r = cancelTicket(api.desk, id);
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
+        const Result r = cancelTicket(desk, id);
         if (r != Result::OK) return sendResult(res, r);
-        sendOk(res, 200, "\"id\":" + std::to_string(id), api.desk);
+        sendOk(res, 200, "\"id\":" + std::to_string(id), desk);
     });
 
     // F06 findVisitors. Query: ?q=<part of name>. Returns the core's match lines.
@@ -365,9 +390,11 @@ void registerRoutes(httplib::Server& svr, DeskApi& api) {
             return;
         }
         const std::string part = req.get_param_value("q");
-        std::lock_guard<std::mutex> guard(api.lock);
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
         std::ostringstream os;
-        const int found = findVisitors(api.desk, part, os);
+        const int found = findVisitors(desk, part, os);
         std::string extra = "\"query\":";
         jsonString(extra, part);
         extra += ",\"count\":" + std::to_string(found);
@@ -375,7 +402,7 @@ void registerRoutes(httplib::Server& svr, DeskApi& api) {
         appendLines(extra, found > 0 ? os.str() : std::string());
         extra += ",\"text\":";
         jsonString(extra, os.str());
-        sendOk(res, 200, extra, api.desk);
+        sendOk(res, 200, extra, desk);
     });
 
     // F07 recordDuration. Body: {"minutes": <integer>}
@@ -388,35 +415,43 @@ void registerRoutes(httplib::Server& svr, DeskApi& api) {
             sendError(res, 400, "BadRequest", "Field \"minutes\" (integer) is required.");
             return;
         }
-        std::lock_guard<std::mutex> guard(api.lock);
-        const Result r = recordDuration(api.desk, value);
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
+        const Result r = recordDuration(desk, value);
         if (r != Result::OK) return sendResult(res, r);
-        sendOk(res, 200, "\"minutes\":" + std::to_string(value), api.desk);
+        sendOk(res, 200, "\"minutes\":" + std::to_string(value), desk);
     });
 
     // F08 getStats (NoDurationData is not an error: averageDuration is null)
-    svr.Get("/api/stats", [&api](const Request&, Response& res) {
-        std::lock_guard<std::mutex> guard(api.lock);
+    svr.Get("/api/stats", [&api](const Request& req, Response& res) {
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
         std::string extra = "\"stats\":";
-        appendStats(extra, api.desk);
-        sendOk(res, 200, extra, api.desk);
+        appendStats(extra, desk);
+        sendOk(res, 200, extra, desk);
     });
 
     // F09 postponeCurrent
-    svr.Post("/api/current/postpone", [&api](const Request&, Response& res) {
-        std::lock_guard<std::mutex> guard(api.lock);
+    svr.Post("/api/current/postpone", [&api](const Request& req, Response& res) {
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
         Visitor out;
-        const Result r = postponeCurrent(api.desk, out);
+        const Result r = postponeCurrent(desk, out);
         if (r != Result::OK) return sendResult(res, r);
-        sendOk(res, 200, visitorField(out), api.desk);
+        sendOk(res, 200, visitorField(out), desk);
     });
 
     // F10 returnLastServed
-    svr.Post("/api/served/return", [&api](const Request&, Response& res) {
-        std::lock_guard<std::mutex> guard(api.lock);
+    svr.Post("/api/served/return", [&api](const Request& req, Response& res) {
+        SessionLease lease(api, req, res);
+        if (!lease) return;
+        DeskState& desk = lease.desk();
         Visitor out;
-        const Result r = returnLastServed(api.desk, out);
+        const Result r = returnLastServed(desk, out);
         if (r != Result::OK) return sendResult(res, r);
-        sendOk(res, 200, visitorField(out), api.desk);
+        sendOk(res, 200, visitorField(out), desk);
     });
 }
