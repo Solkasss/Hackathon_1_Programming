@@ -10,7 +10,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
 endif()
 
 add_library(queuedesk_core STATIC
-    src/CallForecast.cpp
     src/DeskState.cpp
     src/FindById.cpp
     src/Input.cpp

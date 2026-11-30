@@ -30,8 +30,8 @@ struct LinkedQueue {
     int size = 0;
 
     LinkedQueue() = default;
-    LinkedQueue(const LinkedQueue&) = delete;            // поверхнева копія спільно використовувала б вузли (подвійне видалення)
-    LinkedQueue& operator=(const LinkedQueue&) = delete;
+    LinkedQueue(const LinkedQueue&) = delete;            // заборона конструктора копіювання
+    LinkedQueue& operator=(const LinkedQueue&) = delete; // заборона оператора присвоєння
 };
 
 // Обслуговані відвідувачі: стек
@@ -45,8 +45,8 @@ struct Stack {
     int size = 0;
 
     Stack() = default;
-    Stack(const Stack&) = delete;                      
-    Stack& operator=(const Stack&) = delete;
+    Stack(const Stack&) = delete; // заборона конструктора копіювання                      
+    Stack& operator=(const Stack&) = delete; // заборона оператора присвоєння
 };
 
 // Коди результатів основних операцій: ядро не друкує помилки, інтерфейс перетворює коди на текст
@@ -252,7 +252,7 @@ bool parseInt(const std::string& text, int& out) {
         if (!isDigitChar(s[i])) {
             return false;
         }
-        value = value * 10 + (s[i] - '0');
+        value = value * 10 + (s[i] - '0'); // (s[i] - '0') перетворює символ цифри на реальне число
         if (value > limit) {
             return false;          // переповнення int
         }
