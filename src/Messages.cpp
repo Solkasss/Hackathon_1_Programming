@@ -15,7 +15,7 @@ const char* resultMessage(Result r) {
         case Result::NameTooLong:
             return "Name is too long: maximum 30 characters.";
         case Result::NameBadChars:
-            return "Name may contain only Latin letters, spaces, hyphen (-) and apostrophe ('), and must have at least one letter.";
+            return "Name may contain only Latin letters, single spaces, hyphen (-) and apostrophe ('); a hyphen or apostrophe must stand between two letters (at most 3 per name).";
         case Result::DurationOutOfRange:
             return "Duration must be a whole number of minutes from 1 to 240.";
         case Result::NothingToReturn:
