@@ -6,6 +6,7 @@
 
 // ---------- Константи ----------
 const int FORECAST_LIMIT = 10;   // скільки наступних викликів показувати в прогнозі
+const int MAX_NAME_MARKS = 3;    // не більше стільки дефісів + апострофів в одному імені
 
 // ---------- Переліки й структури ----------
 enum class VisitorType { REGULAR, PRIORITY };
@@ -290,16 +291,42 @@ Result validateName(std::string& name) {
     }
 
     bool hasLetter = false;
+    int marks = 0;   // скільки дефісів і апострофів уже було
     for (std::string::size_type i = 0; i < name.size(); ++i) {
-        if (!isAllowedNameChar(name[i])) {
+        const char c = name[i];
+        if (!isAllowedNameChar(c)) {
             return Result::NameBadChars;
         }
-        if (isLatinLetter(name[i])) {
+        if (isLatinLetter(c)) {
             hasLetter = true;
+            continue;
+        }
+        if (c == ' ') {
+            if (i + 1 < name.size() && name[i + 1] == ' ') {   // два пробіли поспіль
+                return Result::NameBadChars;
+            }
+            continue;
+        }
+        // '-' або '\'': зліва і справа одразу має бути літера
+        // (відсікає "a-", "-a", "a--b", "a - b", "O''Neil")
+        const bool letterBefore = i > 0 && isLatinLetter(name[i - 1]);
+        const bool letterAfter = i + 1 < name.size() && isLatinLetter(name[i + 1]);
+        if (!letterBefore || !letterAfter || ++marks > MAX_NAME_MARKS) {
+            return Result::NameBadChars;
         }
     }
     if (!hasLetter) {
         return Result::NameBadChars;
+    }
+
+    // Перша літера кожного слова (після початку, пробілу, '-' чи '\'') стає великою,
+    // решта лишається як введено
+    bool wordStart = true;
+    for (std::string::size_type i = 0; i < name.size(); ++i) {
+        if (wordStart && name[i] >= 'a' && name[i] <= 'z') {
+            name[i] = static_cast<char>(name[i] - 'a' + 'A');
+        }
+        wordStart = (name[i] == ' ' || name[i] == '-' || name[i] == '\'');
     }
     return Result::OK;
 }
@@ -902,7 +929,7 @@ const char* resultMessage(Result r) {
         case Result::NameTooLong:
             return "Імʼя задовге: максимум 30 символів.";
         case Result::NameBadChars:
-            return "Імʼя може містити лише латинські літери, пробіли, дефіс (-) і апостроф ('), і має мати хоча б одну літеру.";
+            return "Імʼя може містити лише латинські літери, одинарні пробіли, дефіс (-) і апостроф ('); дефіс чи апостроф мають стояти між двома літерами (не більше 3 на імʼя).";
         case Result::DurationOutOfRange:
             return "Тривалість має бути цілим числом хвилин від 1 до 240.";
         case Result::NothingToReturn:

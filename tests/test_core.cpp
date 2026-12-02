@@ -297,9 +297,6 @@ static void test_validate_name_ok() {
     CHECK(vn("O'Connor") == Result::OK);
     CHECK(vn("A") == Result::OK);                        // minimum: 1 character
     CHECK(vn(std::string(30, 'a').c_str()) == Result::OK);       // exactly 30
-    CHECK(vn("Ivan   Petrenko") == Result::OK);          // several spaces inside
-    CHECK(vn("-Ivan") == Result::OK);
-    CHECK(vn("Ivan-") == Result::OK);
 
     std::string s = "  Ivan  ";
     CHECK(validateName(s) == Result::OK);
@@ -335,6 +332,106 @@ static void test_validate_name_bad_chars() {
     CHECK(vn("'") == Result::NameBadChars);
     CHECK(vn(" - ") == Result::NameBadChars);
     CHECK(vn("-'-") == Result::NameBadChars);
+}
+
+// Names that must keep working under the strict rules (guards against over-restricting).
+static void test_validate_name_inside_ok() {
+    CHECK(vn("Anna-Maria") == Result::OK);
+    CHECK(vn("O'Connor") == Result::OK);
+    CHECK(vn("Jean-Luc O'Brien") == Result::OK);
+    CHECK(vn("a-b") == Result::OK);                      // shortest hyphenated name
+    CHECK(vn("a'b") == Result::OK);
+    CHECK(vn("Mary-Jane Smith-Jones") == Result::OK);    // several hyphens, each between letters
+    CHECK(vn("D'Arcy-O'Neil") == Result::OK);            // both marks in one name
+}
+
+// Stricter than the original spec (agreed after another team's defence): '-' and '\'' are valid
+// only when a letter stands immediately before AND after them.
+static void test_validate_name_strict_marks() {
+    // a mark at the start or at the end
+    CHECK(vn("a-") == Result::NameBadChars);             // the case found at the other team's defence
+    CHECK(vn("-a") == Result::NameBadChars);
+    CHECK(vn("Ivan-") == Result::NameBadChars);
+    CHECK(vn("-Ivan") == Result::NameBadChars);
+    CHECK(vn("Ivan'") == Result::NameBadChars);
+    CHECK(vn("'Ivan") == Result::NameBadChars);
+    // two marks in a row
+    CHECK(vn("a--b") == Result::NameBadChars);
+    CHECK(vn("O''Neil") == Result::NameBadChars);
+    CHECK(vn("a-'b") == Result::NameBadChars);
+    CHECK(vn("a'-b") == Result::NameBadChars);
+    // a space next to a mark
+    CHECK(vn("a - b") == Result::NameBadChars);
+    CHECK(vn("a -b") == Result::NameBadChars);
+    CHECK(vn("a- b") == Result::NameBadChars);
+    CHECK(vn("Ivan 'Petrenko") == Result::NameBadChars);
+    CHECK(vn("Ivan' Petrenko") == Result::NameBadChars);
+    // a mark at the end of a word inside the name
+    CHECK(vn("Ivan- Petrenko") == Result::NameBadChars);
+    CHECK(vn("Ivan -Petrenko") == Result::NameBadChars);
+    // the surrounding spaces are trimmed first, so a trailing mark is still the last character
+    CHECK(vn("  a-  ") == Result::NameBadChars);
+    // still no letters at all (old rule keeps working)
+    CHECK(vn("-") == Result::NameBadChars);
+    CHECK(vn("'-'") == Result::NameBadChars);
+}
+
+static void test_validate_name_strict_via_register() {
+    DeskState d;
+    Visitor v;
+    CHECK(registerVisitor(d, "a-", VisitorType::REGULAR, v) == Result::NameBadChars);
+    CHECK(registerVisitor(d, "-a", VisitorType::PRIORITY, v) == Result::NameBadChars);
+    CHECK(d.nextId == 1);                                // a rejected name does not burn a ticket number
+    CHECK(isEmpty(d.regular) && isEmpty(d.priority));
+    CHECK(registerVisitor(d, "Anna-Maria", VisitorType::REGULAR, v) == Result::OK);
+    CHECK(v.id == 1);                                    // the first valid name still gets ticket 1
+    invariant(d);
+    destroyDesk(d);
+}
+
+static void test_validate_name_single_spaces() {
+    CHECK(vn("Ivan  Petrenko") == Result::NameBadChars); // two spaces inside
+    CHECK(vn("Ivan   Petrenko") == Result::NameBadChars);
+    CHECK(vn("A  B") == Result::NameBadChars);
+    CHECK(vn("Ivan Petrenko Olegovych") == Result::OK);  // single spaces, several words
+    CHECK(vn("  Ivan Petrenko  ") == Result::OK);        // spaces at the edges are trimmed, not rejected
+}
+
+static void test_validate_name_marks_limit() {
+    CHECK(vn("a-b-c-d") == Result::OK);                  // 3 marks: allowed
+    CHECK(vn("a-b-c-d-e") == Result::NameBadChars);      // 4 marks: too many
+    CHECK(vn("D'Arcy-O'Neil") == Result::OK);            // 3 marks, mixed
+    CHECK(vn("D'Arcy-O'Neil-A'B") == Result::NameBadChars);
+    CHECK(vn("a'b'c'd'e") == Result::NameBadChars);
+}
+
+static void test_validate_name_capitalized() {
+    std::string s = "ivan petrenko";
+    CHECK(validateName(s) == Result::OK && s == "Ivan Petrenko");
+    s = "anna-maria";
+    CHECK(validateName(s) == Result::OK && s == "Anna-Maria");
+    s = "o'connor";
+    CHECK(validateName(s) == Result::OK && s == "O'Connor");
+    s = "  jean-luc o'brien  ";
+    CHECK(validateName(s) == Result::OK && s == "Jean-Luc O'Brien");
+    s = "McDonald";                                      // only the first letter of a word is touched
+    CHECK(validateName(s) == Result::OK && s == "McDonald");
+    s = "IVAN";
+    CHECK(validateName(s) == Result::OK && s == "IVAN");
+    s = "a";
+    CHECK(validateName(s) == Result::OK && s == "A");
+    s = "ivan2";                                         // a rejected name is not capitalized into something valid
+    CHECK(validateName(s) == Result::NameBadChars);
+}
+
+static void test_register_stores_normalized_name() {
+    DeskState d;
+    Visitor v;
+    CHECK(registerVisitor(d, "  olena  ", VisitorType::PRIORITY, v) == Result::OK);
+    CHECK(v.name == "Olena");
+    CHECK(d.priority.head && d.priority.head->data.name == "Olena");
+    invariant(d);
+    destroyDesk(d);
 }
 
 static void test_validate_duration() {
@@ -1290,6 +1387,13 @@ int main() {
     RUN(test_validate_name_empty);
     RUN(test_validate_name_too_long);
     RUN(test_validate_name_bad_chars);
+    RUN(test_validate_name_inside_ok);
+    RUN(test_validate_name_strict_marks);
+    RUN(test_validate_name_strict_via_register);
+    RUN(test_validate_name_single_spaces);
+    RUN(test_validate_name_marks_limit);
+    RUN(test_validate_name_capitalized);
+    RUN(test_register_stores_normalized_name);
     RUN(test_validate_duration);
 
     RUN(test_register_ids_and_queues);
